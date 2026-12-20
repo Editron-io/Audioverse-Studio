@@ -1,0 +1,77 @@
+name: Build AudioVerse for Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Download FFmpeg
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force tools | Out-Null
+          $zip = "$env:RUNNER_TEMP\ffmpeg.zip"
+          Invoke-WebRequest -Uri 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile $zip
+          Expand-Archive -Force $zip "$env:RUNNER_TEMP\ffmpeg"
+          $ffmpeg = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          $ffprobe = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffprobe.exe | Select-Object -First 1
+          $ffplay = Get-ChildItem "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter ffplay.exe | Select-Object -First 1
+          Copy-Item $ffmpeg.FullName tools/ffmpeg.exe
+          Copy-Item $ffprobe.FullName tools/ffprobe.exe
+          Copy-Item $ffplay.FullName tools/ffplay.exe
+
+      - name: Run tests
+        run: |
+          python tests\test_utils.py
+          python -m compileall -q app run.py
+
+      - name: Build portable application
+        run: |
+          python -m PyInstaller --noconfirm --clean --onedir --windowed --name AudioVerse --icon assets\audioverse.ico --add-data "assets\audioverse_icon.png;assets" run.py
+          Copy-Item tools\ffmpeg.exe dist\AudioVerse\ffmpeg.exe
+          Copy-Item tools\ffprobe.exe dist\AudioVerse\ffprobe.exe
+          Copy-Item tools\ffplay.exe dist\AudioVerse\ffplay.exe
+
+      - name: Install NSIS
+        run: choco install nsis -y --no-progress
+
+      - name: Build installer
+        shell: cmd
+        run: makensis build\installer.nsi
+
+      - name: Verify outputs
+        shell: pwsh
+        run: |
+          if (!(Test-Path 'dist/AudioVerse/AudioVerse.exe')) { throw 'AudioVerse.exe was not created.' }
+          if (!(Test-Path 'dist/AudioVerse/ffmpeg.exe')) { throw 'Bundled ffmpeg.exe missing.' }
+          if (!(Test-Path 'dist/AudioVerse/ffprobe.exe')) { throw 'Bundled ffprobe.exe missing.' }
+          if (!(Test-Path 'dist/AudioVerse/ffplay.exe')) { throw 'Bundled ffplay.exe missing.' }
+          if (!(Test-Path 'installer/AudioVerse_Setup.exe')) { throw 'Installer was not created.' }
+
+      - name: Package portable ZIP
+        shell: pwsh
+        run: Compress-Archive -Path dist/AudioVerse -DestinationPath AudioVerse-Windows-Portable.zip -Force
+
+      - name: Upload Windows build
+        uses: actions/upload-artifact@v4
+        with:
+          name: AudioVerse-Windows
+          path: |
+            AudioVerse-Windows-Portable.zip
+            installer/AudioVerse_Setup.exe
